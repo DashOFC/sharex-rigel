@@ -1,0 +1,24 @@
+name: Build SunDash
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Compilar
+        run: dotnet build SunDash.csproj -c Release
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SunDash
+          path: bin/Release/net6.0/SunDash.dll
+          if-no-files-found: error
