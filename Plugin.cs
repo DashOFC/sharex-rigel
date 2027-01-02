@@ -4,19 +4,19 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
 using Il2CppInterop.Runtime.Attributes;
+using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
 namespace SunDash;
 
-[BepInPlugin("com.dash.sundash", "SunDash", "1.0.0")]
-[BepInProcess("Among Us.exe")]
+[BepInPlugin("com.dash.sundash", "SunDash", "1.1.0")]
 public class SunDashPlugin : BasePlugin
 {
     public override void Load()
     {
-        AddComponent<SunDashUI>();
         Log.LogInfo("SunDash carregado!");
+        AddComponent<SunDashUI>();
     }
 }
 
@@ -25,10 +25,13 @@ public class SunDashUI : MonoBehaviour
     const float Duracao = 2f;          // segundos das mensagens
     const float TamanhoMarca = 0.11f;  // altura da marca d'agua (fracao da tela)
 
-    Texture2D logo;
+    Sprite logo;
     AudioSource audioSource;
     AudioClip som;
-    string cenaAnterior = "";
+    GameObject raiz;
+    SpriteRenderer marca, logoCentro;
+    TextMeshPro textoCentro;
+    string cenaAnterior = "", ultimoErro = "";
     bool jaMostrouBoasVindas;
     float tempoBoasVindas, tempoFinal;
 
@@ -36,92 +39,148 @@ public class SunDashUI : MonoBehaviour
 
     void Awake()
     {
-        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("logo.png");
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        logo = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-        ImageConversion.LoadImage(logo, ms.ToArray());
-        logo.hideFlags = HideFlags.HideAndDontSave;
+        Avisar("interface iniciada");
+        try
+        {
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("logo.png");
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            ImageConversion.LoadImage(tex, ms.ToArray());
+            tex.hideFlags = HideFlags.HideAndDontSave;
+            logo = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f);
+            logo.hideFlags = HideFlags.HideAndDontSave;
+            Avisar("logo carregado");
+        }
+        catch (Exception e) { Avisar("ERRO no logo: " + e); }
     }
 
-    void Update()
+    void LateUpdate()
+    {
+        try { Atualizar(); }
+        catch (Exception e)
+        {
+            if (e.Message == ultimoErro) return; // nao repete o mesmo erro
+            ultimoErro = e.Message;
+            Avisar("ERRO: " + e);
+        }
+    }
+
+    [HideFromIl2Cpp]
+    void Atualizar()
     {
         string cena = SceneManager.GetActiveScene().name;
-        float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f); // travadas de load nao comem o tempo
-
-        if (tempoBoasVindas > 0) tempoBoasVindas -= dt;
-        if (tempoFinal > 0) tempoFinal -= dt;
-
-        if (cena == cenaAnterior) return;
-        cenaAnterior = cena;
-
-        if (cena == "MainMenu" && !jaMostrouBoasVindas)
+        if (cena != cenaAnterior)
         {
-            jaMostrouBoasVindas = true;
-            tempoBoasVindas = Duracao;
+            cenaAnterior = cena;
+            Avisar("cena: " + cena);
+            if (cena == "MainMenu" && !jaMostrouBoasVindas)
+            {
+                jaMostrouBoasVindas = true;
+                tempoBoasVindas = Duracao;
+            }
+            tempoFinal = 0;
+            if (cena == "EndGame")
+            {
+                tempoFinal = Duracao;
+                TocarSom();
+            }
         }
 
-        if (cena == "EndGame")
-        {
-            tempoFinal = Duracao;
-            TocarSom();
-        }
-        else tempoFinal = 0;
-    }
+        var cam = Camera.main;
+        if (cam == null) return;
+        if (raiz == null) Montar();
+        if (raiz.transform.parent != cam.transform) raiz.transform.SetParent(cam.transform, false);
+        raiz.transform.localPosition = new Vector3(0, 0, cam.nearClipPlane + 0.5f);
 
-    void OnGUI()
-    {
-        if (logo == null) return;
-        GUI.depth = -1000;
-        float sw = Screen.width, sh = Screen.height;
+        float alto = cam.orthographicSize * 2f, largo = alto * cam.aspect;
 
         // Marca d'agua: so na partida (nunca na lobby)
-        if (ShipStatus.Instance != null && LobbyBehaviour.Instance == null)
+        marca.enabled = logo != null && ShipStatus.Instance != null && LobbyBehaviour.Instance == null;
+        if (marca.enabled)
         {
-            float h = sh * TamanhoMarca;
-            float w = h * logo.width / logo.height;
-            GUI.DrawTexture(new Rect(sw - w - 8, sh - h - 8, w, h), logo);
+            float h = alto * TamanhoMarca;
+            float w = h * logo.rect.width / logo.rect.height;
+            Posicionar(marca, h, new Vector3(largo / 2 - w / 2 - 0.05f, -alto / 2 + h / 2 + 0.05f, 0));
         }
 
-        if (tempoBoasVindas > 0)
-        {
-            GUI.color = new Color(1, 1, 1, Fade(tempoBoasVindas));
-            float h = sh * 0.35f;
-            float w = h * logo.width / logo.height;
-            GUI.DrawTexture(new Rect((sw - w) / 2, sh * 0.2f, w, h), logo);
-            Texto("Obrigado por usar o SunDash", sh * 0.62f, sh * 0.06f);
-        }
+        bool boas = tempoBoasVindas > 0, fim = tempoFinal > 0;
+        logoCentro.enabled = boas && logo != null;
+        textoCentro.gameObject.SetActive(boas || fim);
 
-        if (tempoFinal > 0)
+        if (boas || fim)
         {
-            GUI.color = new Color(1, 1, 1, Fade(tempoFinal));
-            Texto("Feito por Dash", sh * 0.45f, sh * 0.09f);
-        }
+            if (textoCentro.font == null)
+            {
+                var outro = UnityEngine.Object.FindObjectOfType<TextMeshPro>();
+                if (outro != null) textoCentro.font = outro.font;
+            }
+            float resta = boas ? tempoBoasVindas : tempoFinal;
+            float alfa = Fade(resta);
+            textoCentro.text = boas ? "Obrigado por usar o SunDash" : "Feito por Dash";
+            textoCentro.fontSize = alto * (boas ? 0.6f : 0.9f);
+            textoCentro.color = new Color(1f, 0.85f, 0.4f, alfa);
+            textoCentro.rectTransform.sizeDelta = new Vector2(largo, alto * 0.2f);
+            textoCentro.transform.localPosition = new Vector3(0, boas ? -alto * 0.18f : 0, 0);
 
-        GUI.color = Color.white;
+            if (logoCentro.enabled)
+            {
+                logoCentro.color = new Color(1, 1, 1, alfa);
+                Posicionar(logoCentro, alto * 0.35f, new Vector3(0, alto * 0.12f, 0));
+            }
+
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+            if (boas) tempoBoasVindas -= dt;
+            if (fim) tempoFinal -= dt;
+        }
     }
+
+    [HideFromIl2Cpp]
+    void Montar()
+    {
+        raiz = new GameObject("SunDash");
+        raiz.layer = 5;
+        marca = CriarImagem("Marca");
+        logoCentro = CriarImagem("LogoCentro");
+
+        var go = new GameObject("Texto");
+        go.layer = 5;
+        go.transform.SetParent(raiz.transform, false);
+        textoCentro = go.AddComponent<TextMeshPro>();
+        textoCentro.alignment = TextAlignmentOptions.Center;
+        textoCentro.fontStyle = FontStyles.Bold;
+        textoCentro.enableWordWrapping = false;
+        textoCentro.sortingOrder = 32000;
+    }
+
+    [HideFromIl2Cpp]
+    SpriteRenderer CriarImagem(string nome)
+    {
+        var go = new GameObject(nome);
+        go.layer = 5;
+        go.transform.SetParent(raiz.transform, false);
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = logo;
+        sr.sortingOrder = 32000;
+        sr.enabled = false;
+        return sr;
+    }
+
+    [HideFromIl2Cpp]
+    void Posicionar(SpriteRenderer sr, float altura, Vector3 pos)
+    {
+        float escala = altura / (logo.rect.height / 100f);
+        sr.transform.localScale = new Vector3(escala, escala, 1);
+        sr.transform.localPosition = pos;
+    }
+
+    [HideFromIl2Cpp]
+    static void Avisar(string msg) => Debug.Log("[SunDash] " + msg);
 
     // Aparece e some suavemente
     [HideFromIl2Cpp]
     static float Fade(float resta) =>
         Mathf.Clamp01(Mathf.Min(resta, Duracao - resta) / 0.3f);
-
-    [HideFromIl2Cpp]
-    static void Texto(string texto, float y, float tamanho)
-    {
-        var estilo = new GUIStyle(GUI.skin.label)
-        {
-            fontSize = (int)tamanho,
-            fontStyle = FontStyle.Bold,
-            alignment = TextAnchor.MiddleCenter
-        };
-        var area = new Rect(0, y, Screen.width, tamanho * 1.6f);
-
-        estilo.normal.textColor = Color.black; // sombra
-        GUI.Label(new Rect(area.x + 3, area.y + 3, area.width, area.height), texto, estilo);
-        estilo.normal.textColor = new Color(1f, 0.85f, 0.4f);
-        GUI.Label(area, texto, estilo);
-    }
 
     // Efeito sonoro gerado no codigo (4 notas subindo), sem arquivo de audio
     [HideFromIl2Cpp]
